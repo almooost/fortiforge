@@ -1,5 +1,19 @@
 {$SITE_ADDRESS} {
     encode gzip
+    log {
+        output file /var/log/fortiforge/access.json {
+            mode 0640
+            roll_size 10MiB
+            roll_keep 3
+        }
+        format filter {
+            wrap json
+            fields {
+                request delete
+                resp_headers delete
+            }
+        }
+    }
     basic_auth {
         {$CADDY_USERNAME} {$CADDY_PASSWORD_HASH}
     }
@@ -10,6 +24,8 @@
         Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     }
     root * /var/www/public
-    php_fastcgi app:9000
+    php_fastcgi app:9000 {
+        env REMOTE_USER {http.auth.user.id}
+    }
     file_server
 }

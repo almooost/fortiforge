@@ -6,5 +6,6 @@ RUN apk add --no-cache libpq && \
 WORKDIR /var/www
 COPY src/ /var/www/src/
 COPY public/ /var/www/public/
+COPY docker/php.ini /usr/local/etc/php/conf.d/zz-fortiforge.ini
 RUN chown -R www-data:www-data /var/www
 USER www-data

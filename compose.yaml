@@ -1,6 +1,7 @@
 services:
   caddy:
     image: caddy:2-alpine
+    user: "0:82"
     ports:
       - "80:80"
       - "443:443"
@@ -13,6 +14,7 @@ services:
       - ./public:/var/www/public:ro
       - caddy_data:/data
       - caddy_config:/config
+      - access_logs:/var/log/fortiforge
     depends_on:
       - app
     networks:
@@ -27,6 +29,9 @@ services:
       POSTGRES_USER: fortiforge
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       METRICS_ENABLED: ${METRICS_ENABLED:-false}
+      ACCESS_LOG_PATH: /var/log/fortiforge/access.json
+    volumes:
+      - access_logs:/var/log/fortiforge:ro
     depends_on:
       db:
         condition: service_healthy
@@ -44,6 +49,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
       - ./db/migrations/001_schedule_drafts.sql:/docker-entrypoint-initdb.d/20-schedule-drafts.sql:ro
+      - ./db/migrations/002_logging.sql:/docker-entrypoint-initdb.d/30-logging.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U fortiforge -d fortiforge"]
       interval: 5s
@@ -73,3 +79,4 @@ volumes:
   caddy_data:
   caddy_config:
   bao_data:
+  access_logs:

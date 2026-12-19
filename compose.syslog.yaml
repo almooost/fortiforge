@@ -1,0 +1,17 @@
+services:
+  app:
+    logging:
+      driver: syslog
+      options:
+        syslog-address: ${SYSLOG_ADDRESS:?Set SYSLOG_ADDRESS to a tcp+tls syslog endpoint}
+        syslog-tls-ca-cert: ${SYSLOG_CA_CERT:?Set SYSLOG_CA_CERT to a CA file on the Docker host}
+        syslog-format: rfc5424micro
+        tag: fortiforge-app
+  caddy:
+    logging:
+      driver: syslog
+      options:
+        syslog-address: ${SYSLOG_ADDRESS:?Set SYSLOG_ADDRESS to a tcp+tls syslog endpoint}
+        syslog-tls-ca-cert: ${SYSLOG_CA_CERT:?Set SYSLOG_CA_CERT to a CA file on the Docker host}
+        syslog-format: rfc5424micro
+        tag: fortiforge-caddy

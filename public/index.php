@@ -2,9 +2,14 @@
 declare(strict_types=1);
 require __DIR__ . '/../src/inventory.php';
 require __DIR__ . '/../src/schedules.php';
+require __DIR__ . '/../src/logging.php';
 
 session_set_cookie_params(['secure' => true, 'httponly' => true, 'samesite' => 'Strict']);
-session_start();
+if (!session_start()) {
+    error_log('Failed to start browser session.');
+    http_response_code(500);
+    exit('The application could not start a session. Check server logs.');
+}
 $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -24,7 +29,7 @@ try {
         exit;
     }
 
-    $pages = ['/' => 'Overview', '/settings' => 'Settings', '/schedule' => 'Schedules', '/information' => 'Information', '/profile' => 'Profile'];
+    $pages = ['/' => 'Overview', '/settings' => 'Settings', '/schedule' => 'Schedules', '/logs' => 'Logs', '/information' => 'Information', '/profile' => 'Profile'];
     if (!isset($pages[$path])) {
         http_response_code(404);
         exit('Not found');
@@ -36,46 +41,92 @@ try {
     }
 
     $db = db();
+    $actor = logActor();
+    if (($_SESSION['audit_actor'] ?? null) !== $actor) {
+        $event = recordLog($db, 'audit', 'Authenticated browser session', $actor);
+        $_SESSION['audit_actor'] = $actor;
+        emitLogs([$event]);
+    }
     $error = '';
     if ($method === 'POST') {
         $token = $_POST['csrf'] ?? '';
         if (!is_string($token) || !hash_equals($_SESSION['csrf'], $token)) {
+            emitLogs([recordLog($db, 'audit', 'Request rejected: invalid CSRF token', $actor)]);
             http_response_code(403);
             exit('Invalid request token.');
         }
         try {
             $action = $_POST['action'] ?? '';
-            if ($path === '/settings' && $action === 'tenant') {
-                addTenant($db, $_POST);
-            } elseif ($path === '/settings' && $action === 'device') {
-                addDevice($db, $_POST);
-            } elseif ($path === '/settings' && $action === 'collection') {
-                addCollection($db, $_POST);
-            } elseif ($path === '/schedule' && $action === 'draft') {
-                addScheduleDraft($db, $_POST);
-            } elseif ($path === '/schedule' && $action === 'delete') {
-                $id = filter_var($_POST['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-                if ($id === false) {
-                    throw new InvalidArgumentException('Invalid draft.');
+            $events = transactional($db, function () use ($db, $path, $action, $actor): array {
+                $events = [];
+                if ($path === '/settings' && $action === 'tenant') {
+                    $id = addTenant($db, $_POST);
+                    $event = recordLog($db, 'audit', "Created tenant #$id", $actor);
+                    attachLogTargets($db, $event['id'], [], [$id]);
+                    $events[] = $event;
+                } elseif ($path === '/settings' && $action === 'device') {
+                    $id = addDevice($db, $_POST);
+                    $event = recordLog($db, 'audit', "Created device #$id", $actor);
+                    attachLogTargets($db, $event['id'], [$id]);
+                    $events[] = $event;
+                } elseif ($path === '/settings' && $action === 'collection') {
+                    $id = addCollection($db, $_POST);
+                    $event = recordLog($db, 'audit', "Created group or tag #$id", $actor);
+                    attachLogTargets($db, $event['id'], selectedIds($_POST, 'devices'));
+                    $events[] = $event;
+                } elseif ($path === '/schedule' && $action === 'draft') {
+                    $id = addScheduleDraft($db, $_POST);
+                    foreach (['audit', 'schedule'] as $category) {
+                        $event = recordLog($db, $category, "Created schedule draft #$id", $actor);
+                        attachScheduleTargets($db, $event['id'], $id);
+                        $events[] = $event;
+                    }
+                } elseif ($path === '/schedule' && $action === 'delete') {
+                    $id = filter_var($_POST['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                    if ($id === false) {
+                        throw new InvalidArgumentException('Invalid draft.');
+                    }
+                    $statement = $db->prepare('SELECT id FROM schedule_drafts WHERE id = :id FOR UPDATE');
+                    $statement->execute(['id' => $id]);
+                    if (!$statement->fetchColumn()) {
+                        throw new InvalidArgumentException('Draft does not exist.');
+                    }
+                    foreach (['audit', 'schedule'] as $category) {
+                        $event = recordLog($db, $category, "Deleted schedule draft #$id", $actor);
+                        attachScheduleTargets($db, $event['id'], $id);
+                        $events[] = $event;
+                    }
+                    $statement = $db->prepare('DELETE FROM schedule_drafts WHERE id = :id');
+                    $statement->execute(['id' => $id]);
+                } elseif ($path === '/schedule' && $action === 'note') {
+                    $id = addRunNote($db, $_POST, $actor);
+                    $statement = $db->prepare('SELECT device_id FROM schedule_runs WHERE id = :id');
+                    $statement->execute(['id' => $id]);
+                    $device = (int) $statement->fetchColumn();
+                    foreach (['audit', 'schedule'] as $category) {
+                        $event = recordLog($db, $category, "Added note to schedule run #$id", $actor);
+                        attachLogTargets($db, $event['id'], [$device]);
+                        $events[] = $event;
+                    }
+                } else {
+                    throw new InvalidArgumentException('Unknown action.');
                 }
-                $statement = $db->prepare('DELETE FROM schedule_drafts WHERE id = :id');
-                $statement->execute(['id' => $id]);
-                if ($statement->rowCount() !== 1) {
-                    throw new InvalidArgumentException('Draft does not exist.');
-                }
-            } else {
-                throw new InvalidArgumentException('Unknown action.');
-            }
+                return $events;
+            });
+            emitLogs($events);
             header('Location: ' . $path, true, 303);
             exit;
         } catch (InvalidArgumentException $exception) {
+            emitLogs([recordLog($db, 'audit', 'Request rejected: invalid input', $actor)]);
             http_response_code(422);
             $error = $exception->getMessage();
         } catch (PDOException $exception) {
             if ($exception->getCode() === '23505') {
+                emitLogs([recordLog($db, 'audit', 'Request rejected: duplicate value', $actor)]);
                 http_response_code(409);
                 $error = 'That name already exists.';
             } elseif ($exception->getCode() === '23503') {
+                emitLogs([recordLog($db, 'audit', 'Request rejected: target does not exist', $actor)]);
                 http_response_code(422);
                 $error = 'A selected target no longer exists.';
             } else {
@@ -88,6 +139,8 @@ try {
     $collections = $db->query('SELECT c.id, c.kind, c.name, count(cd.device_id) AS members FROM collections c LEFT JOIN collection_devices cd ON cd.collection_id = c.id GROUP BY c.id ORDER BY c.kind, c.name')->fetchAll(PDO::FETCH_ASSOC);
     $drafts = [];
     $draftTargets = [];
+    $runs = [];
+    $runNotes = [];
     if ($path === '/schedule') {
         $drafts = $db->query("SELECT id, name, operation, firmware, timing, to_char(execute_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS execute_at, cron, CASE WHEN backup_before THEN 'yes' ELSE 'no' END AS backup_before, CASE WHEN backup_after THEN 'yes' ELSE 'no' END AS backup_after, email FROM schedule_drafts ORDER BY id DESC")->fetchAll(PDO::FETCH_ASSOC);
         $targets = $db->query("SELECT sd.schedule_id, 'Device: ' || t.name || ' / ' || d.name AS target FROM schedule_draft_devices sd JOIN devices d ON d.id = sd.device_id JOIN tenants t ON t.id = d.tenant_id
@@ -96,6 +149,51 @@ try {
         foreach ($targets as $target) {
             $draftTargets[$target['schedule_id']][] = $target['target'];
         }
+        $runs = $db->query("SELECT r.id, r.status, to_char(r.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS started_at, COALESCE(s.name, '[deleted draft]') AS schedule, d.name AS device, t.name AS tenant
+            FROM schedule_runs r JOIN devices d ON d.id = r.device_id JOIN tenants t ON t.id = d.tenant_id LEFT JOIN schedule_drafts s ON s.id = r.schedule_id ORDER BY r.started_at DESC, r.id DESC LIMIT 100")->fetchAll(PDO::FETCH_ASSOC);
+        $notes = $db->query("SELECT run_id, author, body, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS time
+            FROM schedule_run_notes WHERE run_id IN (SELECT id FROM schedule_runs ORDER BY started_at DESC, id DESC LIMIT 100) ORDER BY created_at DESC, id DESC LIMIT 500")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($notes as $note) {
+            $runNotes[$note['run_id']][] = $note;
+        }
+    }
+    $logCategory = 'all';
+    $logTenant = null;
+    $logDevice = null;
+    $logs = [];
+    $proxyUnavailable = false;
+    $syslogUnavailable = false;
+    $syslogConfigured = (getenv('SYSLOG_INPUT_PATH') ?: '') !== '';
+    if ($path === '/logs') {
+        $logCategory = $_GET['category'] ?? 'all';
+        $tenantValue = $_GET['tenant'] ?? '';
+        $deviceValue = $_GET['device'] ?? '';
+        if (!is_string($logCategory) || !in_array($logCategory, ['all', 'audit', 'schedule', 'syslog'], true)
+            || !is_string($tenantValue) || !is_string($deviceValue)) {
+            http_response_code(400);
+            exit('Invalid log filter.');
+        }
+        $logTenant = $tenantValue === '' ? null : filter_var($tenantValue, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $logDevice = $deviceValue === '' ? null : filter_var($deviceValue, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($logTenant === false || $logDevice === false) {
+            http_response_code(400);
+            exit('Invalid log filter.');
+        }
+        $logs = readLogEntries($db, $logCategory, $logTenant, $logDevice);
+        if (in_array($logCategory, ['all', 'audit'], true) && $logTenant === null && $logDevice === null) {
+            $proxy = readProxyEntries(getenv('ACCESS_LOG_PATH') ?: '', $logCategory === 'audit');
+            $proxyUnavailable = $proxy === null;
+            $logs = array_merge($logs, $proxy ?? []);
+        }
+        if (in_array($logCategory, ['all', 'syslog'], true) && $logTenant === null && $logDevice === null && $syslogConfigured) {
+            $syslog = readSyslogEntries(getenv('SYSLOG_INPUT_PATH'));
+            $syslogUnavailable = $syslog === null;
+            $logs = array_merge($logs, $syslog ?? []);
+        }
+        if ($logTenant === null && $logDevice === null) {
+            usort($logs, fn(array $a, array $b): int => (float) $b['timestamp'] <=> (float) $a['timestamp']);
+            $logs = array_slice($logs, 0, 200);
+        }
     }
     $versions = [];
     foreach ($devices as $device) {
@@ -103,7 +201,7 @@ try {
     }
     arsort($versions);
 } catch (Throwable $exception) {
-    error_log((string) $exception);
+    error_log('Request failed: ' . get_class($exception) . ' (code ' . $exception->getCode() . ')');
     http_response_code(500);
     exit('The application could not process the request. Check server logs.');
 }
@@ -207,6 +305,26 @@ try {
         <section><h2>Connectors</h2><p>Credentials, connectors and OpenBao integration are not implemented. Do not enter secrets.</p></section>
     <?php elseif ($path === '/schedule'): ?>
         <section>
+            <h2>Recent runs</h2>
+            <p>Shows up to 100 runs and 500 recent notes. No executor is implemented; runs appear here only when a future executor records them. Do not put credentials in notes.</p>
+            <?php if (!$runs): ?><p>No recorded runs.</p><?php else: ?>
+                <?php foreach ($runs as $run): ?>
+                    <article class="draft">
+                        <h3>Run #<?= (int) $run['id'] ?> / <?= h($run['status']) ?></h3>
+                        <p><?= h($run['schedule']) ?>; <?= h($run['tenant'] . ' / ' . $run['device']) ?>; <?= h($run['started_at']) ?> UTC</p>
+                        <?php foreach ($runNotes[$run['id']] ?? [] as $note): ?><p><?= h($note['time']) ?> UTC / <?= h($note['author']) ?>: <?= nl2br(h($note['body'])) ?></p><?php endforeach; ?>
+                        <form method="post" action="/schedule">
+                            <input type="hidden" name="csrf" value="<?= h($_SESSION['csrf']) ?>">
+                            <input type="hidden" name="action" value="note">
+                            <input type="hidden" name="run_id" value="<?= (int) $run['id'] ?>">
+                            <label>Run note <textarea name="note" maxlength="4000" required></textarea></label>
+                            <button type="submit">Add note</button>
+                        </form>
+                    </article>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </section>
+        <section>
             <h2>Schedule drafts</h2>
             <p>Drafts are saved for planning only. There is no scheduler, execution, backup or email delivery. All dates and cron expressions are UTC.</p>
             <?php if (!$drafts): ?><p>No schedule drafts.</p><?php else: ?>
@@ -254,6 +372,32 @@ try {
                 </fieldset><?php endif; ?>
                 <button type="submit">Save draft</button>
             </form>
+            <?php endif; ?>
+        </section>
+    <?php elseif ($path === '/logs'): ?>
+        <section>
+            <h2>Recent logs</h2>
+            <p>Up to 200 recent entries. Tenant and device filters exclude events without a target, including proxy and external syslog entries.</p>
+            <?php if (!$syslogConfigured): ?><p>External syslog input is not configured.</p><?php endif; ?>
+            <form method="get" action="/logs">
+                <label>Category <select name="category">
+                    <?php foreach (['all' => 'All logs', 'audit' => 'Audit', 'schedule' => 'Schedule', 'syslog' => 'External syslog'] as $value => $label): ?><option value="<?= h($value) ?>"<?= $logCategory === $value ? ' selected' : '' ?>><?= h($label) ?></option><?php endforeach; ?>
+                </select></label>
+                <label>Tenant <select name="tenant"><option value="">All tenants</option>
+                    <?php foreach ($tenants as $tenant): ?><option value="<?= (int) $tenant['id'] ?>"<?= $logTenant === (int) $tenant['id'] ? ' selected' : '' ?>><?= h($tenant['name']) ?></option><?php endforeach; ?>
+                </select></label>
+                <label>FortiGate <select name="device"><option value="">All devices</option>
+                    <?php foreach ($devices as $device): ?><option value="<?= (int) $device['id'] ?>"<?= $logDevice === (int) $device['id'] ? ' selected' : '' ?>><?= h($device['tenant'] . ' / ' . $device['name']) ?></option><?php endforeach; ?>
+                </select></label>
+                <button type="submit">Filter</button>
+            </form>
+            <?php if ($proxyUnavailable): ?><p class="error" role="status">Proxy access log is unavailable; authentication failures cannot be displayed.</p><?php endif; ?>
+            <?php if ($syslogUnavailable): ?><p class="error" role="status">Configured syslog input is unavailable.</p><?php endif; ?>
+            <?php if (!$logs): ?><p>No matching entries.</p><?php else: ?>
+                <div class="table-wrap"><table>
+                    <thead><tr><th>UTC</th><th>Category</th><th>Actor</th><th>Event</th></tr></thead>
+                    <tbody><?php foreach ($logs as $entry): ?><tr><td><?= h($entry['time']) ?></td><td><?= h($entry['category']) ?></td><td><?= h($entry['actor']) ?></td><td><?= h($entry['message']) ?></td></tr><?php endforeach; ?></tbody>
+                </table></div>
             <?php endif; ?>
         </section>
     <?php elseif ($path === '/information'): ?>

@@ -98,7 +98,7 @@ function scheduleValues(array $input, ?DateTimeImmutable $now = null): array
     ];
 }
 
-function addCollection(PDO $db, array $input): void
+function addCollection(PDO $db, array $input): int
 {
     $kind = $input['kind'] ?? null;
     if (!in_array($kind, ['group', 'tag'], true)) {
@@ -109,8 +109,7 @@ function addCollection(PDO $db, array $input): void
     if (!$devices) {
         throw new InvalidArgumentException('Select at least one device.');
     }
-    $db->beginTransaction();
-    try {
+    return transactional($db, function () use ($db, $kind, $name, $devices): int {
         $statement = $db->prepare('INSERT INTO collections (kind, name) VALUES (:kind, :name) RETURNING id');
         $statement->execute(['kind' => $kind, 'name' => $name]);
         $collection = $statement->fetchColumn();
@@ -118,22 +117,18 @@ function addCollection(PDO $db, array $input): void
         foreach ($devices as $device) {
             $statement->execute(['collection' => $collection, 'device' => $device]);
         }
-        $db->commit();
-    } catch (Throwable $exception) {
-        $db->rollBack();
-        throw $exception;
-    }
+        return (int) $collection;
+    });
 }
 
-function addScheduleDraft(PDO $db, array $input): void
+function addScheduleDraft(PDO $db, array $input): int
 {
     $values = scheduleValues($input);
     $devices = $values['devices'];
     $tenants = $values['tenants'];
     $collections = $values['collections'];
     unset($values['devices'], $values['tenants'], $values['collections']);
-    $db->beginTransaction();
-    try {
+    return transactional($db, function () use ($db, $values, $devices, $tenants, $collections): int {
         $statement = $db->prepare('INSERT INTO schedule_drafts (name, operation, firmware, timing, execute_at, cron, backup_before, backup_after, email)
             VALUES (:name, :operation, :firmware, :timing, :execute_at, :cron, :backup_before, :backup_after, :email) RETURNING id');
         $statement->execute($values);
@@ -148,9 +143,6 @@ function addScheduleDraft(PDO $db, array $input): void
                 $statement->execute(['schedule' => $schedule, 'target' => $target]);
             }
         }
-        $db->commit();
-    } catch (Throwable $exception) {
-        $db->rollBack();
-        throw $exception;
-    }
+        return (int) $schedule;
+    });
 }

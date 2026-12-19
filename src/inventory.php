@@ -16,6 +16,24 @@ function db(): PDO
     ]);
 }
 
+function transactional(PDO $db, callable $work): mixed
+{
+    if ($db->inTransaction()) {
+        return $work();
+    }
+    $db->beginTransaction();
+    try {
+        $result = $work();
+        $db->commit();
+        return $result;
+    } catch (Throwable $exception) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+        throw $exception;
+    }
+}
+
 function requiredText(array $input, string $key, int $max = 120): string
 {
     $value = $input[$key] ?? null;
@@ -38,19 +56,20 @@ function managementUrl(array $input): string
     return $url;
 }
 
-function addTenant(PDO $db, array $input): void
+function addTenant(PDO $db, array $input): int
 {
-    $statement = $db->prepare('INSERT INTO tenants (name) VALUES (:name)');
+    $statement = $db->prepare('INSERT INTO tenants (name) VALUES (:name) RETURNING id');
     $statement->execute(['name' => requiredText($input, 'name')]);
+    return (int) $statement->fetchColumn();
 }
 
-function addDevice(PDO $db, array $input): void
+function addDevice(PDO $db, array $input): int
 {
     $tenantId = filter_var($input['tenant_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if ($tenantId === false) {
         throw new InvalidArgumentException('Select a tenant.');
     }
-    $statement = $db->prepare('INSERT INTO devices (tenant_id, name, management_url, model, firmware) VALUES (:tenant, :name, :url, :model, :firmware)');
+    $statement = $db->prepare('INSERT INTO devices (tenant_id, name, management_url, model, firmware) VALUES (:tenant, :name, :url, :model, :firmware) RETURNING id');
     $statement->execute([
         'tenant' => $tenantId,
         'name' => requiredText($input, 'name'),
@@ -58,6 +77,7 @@ function addDevice(PDO $db, array $input): void
         'model' => requiredText($input, 'model'),
         'firmware' => requiredText($input, 'firmware'),
     ]);
+    return (int) $statement->fetchColumn();
 }
 
 function h(string $value): string

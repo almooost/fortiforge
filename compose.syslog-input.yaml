@@ -1,0 +1,9 @@
+services:
+  app:
+    environment:
+      SYSLOG_INPUT_PATH: /var/log/fortiforge-incoming/syslog.log
+    volumes:
+      - incoming_logs:/var/log/fortiforge-incoming:ro
+
+volumes:
+  incoming_logs:

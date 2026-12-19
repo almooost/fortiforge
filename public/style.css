@@ -22,7 +22,7 @@ fieldset { border: 1px solid #56616e; }
 .draft { border-left: 2px solid #56616e; padding-left: 1rem; margin-bottom: 1.5rem; }
 .draft h3 { font-size: 1rem; }
 .draft small { color: #e7bd7a; font-weight: normal; }
-input, select, button { font: inherit; color: inherit; background: #252a31; border: 1px solid #56616e; padding: .5rem; }
+input, select, textarea, button { font: inherit; color: inherit; background: #252a31; border: 1px solid #56616e; padding: .5rem; }
 button { cursor: pointer; justify-self: start; color: #82d9c6; }
 .distribution { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
 .distribution > svg { width: 130px; height: 130px; }
