@@ -1,0 +1,15 @@
+{$SITE_ADDRESS} {
+    encode gzip
+    basic_auth {
+        {$CADDY_USERNAME} {$CADDY_PASSWORD_HASH}
+    }
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy no-referrer
+        Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    }
+    root * /var/www/public
+    php_fastcgi app:9000
+    file_server
+}
