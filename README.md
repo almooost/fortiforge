@@ -6,6 +6,42 @@ A dependency-free PHP starting point for a central FortiGate update and backup m
 
 **Do not use this prototype to manage production firewalls.** Schedule execution, updates, rollback, backups, notifications, user profiles, OpenBao integration and token storage, release/CVE feeds, import/export, Grafana, connectors, AI, and tenant-level authorization are not implemented. OpenBao starts sealed and is not used by the application. No passwords, firewall tokens or other secrets should be entered into the inventory.
 
+## Screenshots
+
+These screenshots use fictional inventory and logs. The example run was manually seeded for illustration; FortiForge does not execute schedules. Information and profile pages are placeholders.
+
+![Overview with sample devices and firmware distribution](docs/screenshots/overview.png)
+
+<details>
+<summary>Settings</summary>
+
+![Settings page with sample groups and tags](docs/screenshots/settings.png)
+</details>
+
+<details>
+<summary>Schedules</summary>
+
+![Schedule drafts and an illustrative run](docs/screenshots/schedules.png)
+</details>
+
+<details>
+<summary>Logs</summary>
+
+![Log viewer with fictional audit and schedule entries](docs/screenshots/logs.png)
+</details>
+
+<details>
+<summary>Information</summary>
+
+![Information page placeholder](docs/screenshots/information.png)
+</details>
+
+<details>
+<summary>Profile</summary>
+
+![Profile page placeholder](docs/screenshots/profile.png)
+</details>
+
 ## Start
 
 Requirements: Docker with the Compose plugin, and ports 80 and 443 available. All users of this prototype share one Caddy Basic Auth account and can see and modify all tenants.
