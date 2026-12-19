@@ -17,6 +17,11 @@ section { border-top: 1px solid #414a55; margin-top: 1.5rem; padding-top: .5rem;
 td, th { padding: .5rem; border-bottom: 1px solid #343b44; }
 form { max-width: 34rem; display: grid; gap: .8rem; }
 label { display: grid; gap: .25rem; }
+fieldset { border: 1px solid #56616e; }
+.choice { display: flex; align-items: baseline; gap: .5rem; }
+.draft { border-left: 2px solid #56616e; padding-left: 1rem; margin-bottom: 1.5rem; }
+.draft h3 { font-size: 1rem; }
+.draft small { color: #e7bd7a; font-weight: normal; }
 input, select, button { font: inherit; color: inherit; background: #252a31; border: 1px solid #56616e; padding: .5rem; }
 button { cursor: pointer; justify-self: start; color: #82d9c6; }
 .distribution { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }

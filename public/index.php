@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/../src/inventory.php';
+require __DIR__ . '/../src/schedules.php';
 
 session_set_cookie_params(['secure' => true, 'httponly' => true, 'samesite' => 'Strict']);
 session_start();
@@ -28,8 +29,8 @@ try {
         http_response_code(404);
         exit('Not found');
     }
-    if ($method !== 'GET' && !($method === 'POST' && $path === '/settings')) {
-        header('Allow: ' . ($path === '/settings' ? 'GET, POST' : 'GET'));
+    if ($method !== 'GET' && !($method === 'POST' && in_array($path, ['/settings', '/schedule'], true))) {
+        header('Allow: ' . (in_array($path, ['/settings', '/schedule'], true) ? 'GET, POST' : 'GET'));
         http_response_code(405);
         exit('Method not allowed');
     }
@@ -44,14 +45,28 @@ try {
         }
         try {
             $action = $_POST['action'] ?? '';
-            if ($action === 'tenant') {
+            if ($path === '/settings' && $action === 'tenant') {
                 addTenant($db, $_POST);
-            } elseif ($action === 'device') {
+            } elseif ($path === '/settings' && $action === 'device') {
                 addDevice($db, $_POST);
+            } elseif ($path === '/settings' && $action === 'collection') {
+                addCollection($db, $_POST);
+            } elseif ($path === '/schedule' && $action === 'draft') {
+                addScheduleDraft($db, $_POST);
+            } elseif ($path === '/schedule' && $action === 'delete') {
+                $id = filter_var($_POST['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($id === false) {
+                    throw new InvalidArgumentException('Invalid draft.');
+                }
+                $statement = $db->prepare('DELETE FROM schedule_drafts WHERE id = :id');
+                $statement->execute(['id' => $id]);
+                if ($statement->rowCount() !== 1) {
+                    throw new InvalidArgumentException('Draft does not exist.');
+                }
             } else {
                 throw new InvalidArgumentException('Unknown action.');
             }
-            header('Location: /settings', true, 303);
+            header('Location: ' . $path, true, 303);
             exit;
         } catch (InvalidArgumentException $exception) {
             http_response_code(422);
@@ -62,14 +77,26 @@ try {
                 $error = 'That name already exists.';
             } elseif ($exception->getCode() === '23503') {
                 http_response_code(422);
-                $error = 'The selected tenant does not exist.';
+                $error = 'A selected target no longer exists.';
             } else {
                 throw $exception;
             }
         }
     }
     $tenants = $db->query('SELECT id, name FROM tenants ORDER BY name')->fetchAll(PDO::FETCH_ASSOC);
-    $devices = $db->query('SELECT d.name, d.model, d.firmware, d.management_url, t.name AS tenant FROM devices d JOIN tenants t ON t.id = d.tenant_id ORDER BY t.name, d.name')->fetchAll(PDO::FETCH_ASSOC);
+    $devices = $db->query('SELECT d.id, d.name, d.model, d.firmware, d.management_url, t.name AS tenant FROM devices d JOIN tenants t ON t.id = d.tenant_id ORDER BY t.name, d.name')->fetchAll(PDO::FETCH_ASSOC);
+    $collections = $db->query('SELECT c.id, c.kind, c.name, count(cd.device_id) AS members FROM collections c LEFT JOIN collection_devices cd ON cd.collection_id = c.id GROUP BY c.id ORDER BY c.kind, c.name')->fetchAll(PDO::FETCH_ASSOC);
+    $drafts = [];
+    $draftTargets = [];
+    if ($path === '/schedule') {
+        $drafts = $db->query("SELECT id, name, operation, firmware, timing, to_char(execute_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS execute_at, cron, CASE WHEN backup_before THEN 'yes' ELSE 'no' END AS backup_before, CASE WHEN backup_after THEN 'yes' ELSE 'no' END AS backup_after, email FROM schedule_drafts ORDER BY id DESC")->fetchAll(PDO::FETCH_ASSOC);
+        $targets = $db->query("SELECT sd.schedule_id, 'Device: ' || t.name || ' / ' || d.name AS target FROM schedule_draft_devices sd JOIN devices d ON d.id = sd.device_id JOIN tenants t ON t.id = d.tenant_id
+            UNION ALL SELECT st.schedule_id, 'Tenant: ' || t.name FROM schedule_draft_tenants st JOIN tenants t ON t.id = st.tenant_id
+            UNION ALL SELECT sc.schedule_id, initcap(c.kind) || ': ' || c.name FROM schedule_draft_collections sc JOIN collections c ON c.id = sc.collection_id ORDER BY 1, 2")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($targets as $target) {
+            $draftTargets[$target['schedule_id']][] = $target['target'];
+        }
+    }
     $versions = [];
     foreach ($devices as $device) {
         $versions[$device['firmware']] = ($versions[$device['firmware']] ?? 0) + 1;
@@ -101,7 +128,8 @@ try {
 <main>
     <p class="prompt">operator@fortiforge:~$ <?= h(strtolower($pages[$path])) ?></p>
     <h1><?= h($pages[$path]) ?></h1>
-    <p class="notice">Inventory prototype. Values are entered manually; firewall operations and live status are not implemented.</p>
+    <p class="notice">Prototype: inventory is entered manually. Schedule drafts never run; firewall operations and live status are not implemented.</p>
+    <?php if ($error !== ''): ?><p class="error" role="alert"><?= h($error) ?></p><?php endif; ?>
     <?php if ($path === '/'): ?>
         <section>
             <h2>Devices <span><?= count($devices) ?></span></h2>
@@ -135,7 +163,6 @@ try {
         <section><h2>Recent runs</h2><p>Task execution is not implemented.</p></section>
         <section><h2>Mature releases &amp; CVEs</h2><p>No release or advisory feed is configured.</p></section>
     <?php elseif ($path === '/settings'): ?>
-        <?php if ($error !== ''): ?><p class="error" role="alert"><?= h($error) ?></p><?php endif; ?>
         <section>
             <h2>Add tenant</h2>
             <form method="post" action="/settings">
@@ -160,9 +187,75 @@ try {
             </form>
             <?php endif; ?>
         </section>
+        <section>
+            <h2>Groups and tags</h2>
+            <p>Groups and tags can include devices from multiple tenants. Membership cannot be edited yet.</p>
+            <?php if ($collections): ?><ul><?php foreach ($collections as $collection): ?><li><?= h(ucfirst($collection['kind'])) ?>: <?= h($collection['name']) ?> (<?= (int) $collection['members'] ?> devices)</li><?php endforeach; ?></ul><?php endif; ?>
+            <?php if (!$devices): ?><p>Add a device first.</p><?php else: ?>
+            <form method="post" action="/settings">
+                <input type="hidden" name="csrf" value="<?= h($_SESSION['csrf']) ?>">
+                <input type="hidden" name="action" value="collection">
+                <label>Type <select name="kind"><option value="group">Group</option><option value="tag">Tag</option></select></label>
+                <label>Name <input name="name" maxlength="120" required></label>
+                <fieldset><legend>Devices</legend>
+                    <?php foreach ($devices as $device): ?><label class="choice"><input type="checkbox" name="devices[]" value="<?= h((string) $device['id']) ?>"> <?= h($device['tenant'] . ' / ' . $device['name']) ?></label><?php endforeach; ?>
+                </fieldset>
+                <button type="submit">Add group or tag</button>
+            </form>
+            <?php endif; ?>
+        </section>
         <section><h2>Connectors</h2><p>Credentials, connectors and OpenBao integration are not implemented. Do not enter secrets.</p></section>
     <?php elseif ($path === '/schedule'): ?>
-        <section><h2>Update and backup schedules</h2><p>Scheduling, updates, backups and notifications are not implemented.</p></section>
+        <section>
+            <h2>Schedule drafts</h2>
+            <p>Drafts are saved for planning only. There is no scheduler, execution, backup or email delivery. All dates and cron expressions are UTC.</p>
+            <?php if (!$drafts): ?><p>No schedule drafts.</p><?php else: ?>
+                <?php foreach ($drafts as $draft): ?>
+                    <article class="draft">
+                        <h3><?= h($draft['name']) ?> <small>draft / never runs</small></h3>
+                        <p><?= h(ucfirst($draft['operation'])) ?><?= $draft['firmware'] !== null ? ' to ' . h($draft['firmware']) : '' ?>;
+                            <?= $draft['timing'] === 'once' ? h($draft['execute_at']) . ' UTC' : h($draft['cron']) . ' UTC' ?></p>
+                        <p>Targets: <?= h(implode(', ', $draftTargets[$draft['id']] ?? [])) ?></p>
+                        <?php if ($draft['operation'] === 'update'): ?><p>Backup before: <?= h($draft['backup_before']) ?>; after: <?= h($draft['backup_after']) ?></p><?php endif; ?>
+                        <?php if ($draft['email'] !== null): ?><p>Notification address (not active): <?= h($draft['email']) ?></p><?php endif; ?>
+                        <form method="post" action="/schedule">
+                            <input type="hidden" name="csrf" value="<?= h($_SESSION['csrf']) ?>">
+                            <input type="hidden" name="action" value="delete">
+                            <input type="hidden" name="id" value="<?= h((string) $draft['id']) ?>">
+                            <button type="submit">Delete draft</button>
+                        </form>
+                    </article>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </section>
+        <section>
+            <h2>Create draft</h2>
+            <?php if (!$devices): ?><p>Add a device in settings first.</p><?php else: ?>
+            <form method="post" action="/schedule">
+                <input type="hidden" name="csrf" value="<?= h($_SESSION['csrf']) ?>">
+                <input type="hidden" name="action" value="draft">
+                <label>Name <input name="name" maxlength="120" required></label>
+                <label>Operation <select name="operation"><option value="update">Update</option><option value="backup">Backup</option></select></label>
+                <label>Target firmware (required for updates) <input name="firmware" maxlength="120"></label>
+                <label>Timing <select name="timing"><option value="once">One time</option><option value="cron">Recurring cron</option></select></label>
+                <label>One-time date and time (UTC) <input type="datetime-local" name="execute_at"></label>
+                <label>Recurring cron (UTC; minute hour day month weekday) <input name="cron" maxlength="120" placeholder="0 2 * * 0"></label>
+                <label class="choice"><input type="checkbox" name="backup_before"> Backup before update</label>
+                <label class="choice"><input type="checkbox" name="backup_after"> Backup after update</label>
+                <label>Notification email (not active) <input type="email" name="email" maxlength="254"></label>
+                <fieldset><legend>Target devices</legend>
+                    <?php foreach ($devices as $device): ?><label class="choice"><input type="checkbox" name="devices[]" value="<?= h((string) $device['id']) ?>"> <?= h($device['tenant'] . ' / ' . $device['name']) ?></label><?php endforeach; ?>
+                </fieldset>
+                <fieldset><legend>Target entire tenants</legend>
+                    <?php foreach ($tenants as $tenant): ?><label class="choice"><input type="checkbox" name="tenants[]" value="<?= h((string) $tenant['id']) ?>"> <?= h($tenant['name']) ?></label><?php endforeach; ?>
+                </fieldset>
+                <?php if ($collections): ?><fieldset><legend>Target groups and tags</legend>
+                    <?php foreach ($collections as $collection): ?><label class="choice"><input type="checkbox" name="collections[]" value="<?= h((string) $collection['id']) ?>"> <?= h(ucfirst($collection['kind']) . ': ' . $collection['name']) ?></label><?php endforeach; ?>
+                </fieldset><?php endif; ?>
+                <button type="submit">Save draft</button>
+            </form>
+            <?php endif; ?>
+        </section>
     <?php elseif ($path === '/information'): ?>
         <section><h2>FortiOS releases and advisories</h2><p>Release notes, recommendations and CVE feeds are not implemented. Consult Fortinet's official sources.</p></section>
     <?php else: ?>
